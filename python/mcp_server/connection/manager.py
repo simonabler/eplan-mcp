@@ -17,6 +17,7 @@ from connection.processes import (
     PID_SETTLE_S,
     pid_alive,
 )
+from connection.rds import rds_enabled, session_ports
 from connection.runner import RunnerMixin, call_with_timeout
 from connection.shaping import ShapingMixin
 
@@ -95,6 +96,9 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
                 logger.info(f"Found: EPLAN {s.EplanVersion} on port {s.ServerPort}")
 
             temp.Dispose()
+            if rds_enabled():
+                allowed = session_ports()
+                result = [server for server in result if server["port"] in allowed]
             return result
 
         except Exception as e:
@@ -121,7 +125,15 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
             # Windows' TCP table, then the historical default as a last resort.
             # Each candidate is tried until one answers a Ping.
             server_version = None
-            if port:
+            if rds_enabled():
+                if host not in ("localhost", "127.0.0.1"):
+                    raise RuntimeError("RDS mode permits only local EPLAN connections")
+                host = "127.0.0.1"
+                allowed = session_ports()
+                candidates = [str(port)] if port else sorted(allowed, key=int)
+                if not candidates or any(p not in allowed for p in candidates):
+                    raise RuntimeError("No matching EPLAN listener in the current Windows session")
+            elif port:
                 candidates = [str(port)]
             else:
                 servers = self.get_active_servers()
@@ -148,6 +160,9 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
                 keep = False
                 try:
                     logger.info(f"Connecting to {host}:{candidate}...")
+                    expected_pid = session_ports().get(candidate) if rds_enabled() else None
+                    if rds_enabled() and expected_pid is None:
+                        raise RuntimeError("EPLAN listener is no longer in the current session")
                     client = EplanRemoteClient()
                     client.Connect(host, candidate, timeout)
                     alive, timed_out, err = call_with_timeout(client.Ping, self.TIMEOUT_SECONDS)
@@ -157,6 +172,8 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
                         raise TimeoutError(f"Ping on port {candidate} did not answer "
                                            f"within {self.TIMEOUT_SECONDS}s")
                     if alive:
+                        if rds_enabled() and session_ports().get(candidate) != expected_pid:
+                            raise RuntimeError("EPLAN listener changed during connection")
                         self.client = client
                         self.host = host
                         self.port = candidate
