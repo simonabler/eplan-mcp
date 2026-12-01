@@ -153,6 +153,35 @@ of view EPLAN *is* local.
 
 ---
 
+## Windows Remote Desktop Services (RDS) — experimental
+
+Run one MCP process as each interactive EPLAN user, in the same Windows
+session as EPLAN. Enable session-aware connection selection:
+
+```powershell
+$env:EPLAN_MCP_RDS = "1"
+$env:MCP_TRANSPORT = "http"
+$env:MCP_HOST = "127.0.0.1"
+$env:MCP_PORT = "$(18000 + (Get-Process -Id $PID).SessionId)"
+$env:EPLAN_MCP_LOG_DIR = "$env:LOCALAPPDATA\EplanMCP\logs"
+python server.py
+```
+
+Use a separate user-writable checkout per session (including generated scripts,
+results and logs). The Python installation can be shared. The mode filters
+server discovery and validates explicit and automatic EPLAN ports against
+IPv4 listeners owned by EPLAN processes in the current Windows session.
+Unknown or ambiguous ownership is rejected; there is no default-port fallback.
+Remote EPLAN hosts are rejected in this mode.
+
+This is not a security sandbox: other tools, including process lifecycle,
+filesystem, script execution and UI tools, have not been audited for RDS
+isolation. TCP localhost is shared by sessions and the MCP HTTP server has
+no authentication. Do not expose per-user endpoints to other users; use
+authenticated access and validate routing and authorization separately.
+Do not use this mode for mutually untrusted users. Test with two actual
+RDS sessions before production deployment.
+
 ## Schema slimming (always on)
 
 Every tool definition is trimmed before it reaches the client. Pydantic
