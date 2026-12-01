@@ -17,7 +17,7 @@ from connection.processes import (
     PID_SETTLE_S,
     pid_alive,
 )
-from connection.rds import rds_enabled, session_ports
+from connection.rds import rds_connect_host, rds_enabled, session_ports
 from connection.runner import RunnerMixin, call_with_timeout
 from connection.shaping import ShapingMixin
 
@@ -126,9 +126,10 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
             # Each candidate is tried until one answers a Ping.
             server_version = None
             if rds_enabled():
-                if host not in ("localhost", "127.0.0.1"):
-                    raise RuntimeError("RDS mode permits only local EPLAN connections")
-                host = "127.0.0.1"
+                configured_host = rds_connect_host()
+                if host not in self.LOCAL_HOSTS and host != configured_host:
+                    raise RuntimeError("RDS mode permits only the configured local EPLAN address")
+                host = configured_host
                 allowed = session_ports()
                 candidates = [str(port)] if port else sorted(allowed, key=int)
                 if not candidates or any(p not in allowed for p in candidates):
@@ -179,16 +180,20 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
                         self.port = candidate
                         self.connected = True
                         self._inflight = None
-                        self.pid = None
+                        self.pid = expected_pid if rds_enabled() else None
                         self.server_version = server_version
-                        if host in self.LOCAL_HOSTS:
+                        if not rds_enabled() and host in self.LOCAL_HOSTS:
                             try:
-                                from process_control import _listener_pid, eplan_version
+                                from process_control import _listener_pid
                                 self.pid = _listener_pid(candidate)
-                                # Enumeration was empty or the port was given:
-                                # take the version from the listener's EPLAN.exe.
-                                if not self.server_version:
-                                    self.server_version = eplan_version(self.pid)
+                            except Exception:
+                                pass
+                        # Enumeration was empty or the port was given: take the
+                        # version from the already-verified local EPLAN process.
+                        if self.pid and not self.server_version:
+                            try:
+                                from process_control import eplan_version
+                                self.server_version = eplan_version(self.pid)
                             except Exception:
                                 pass
                         keep = True
@@ -277,7 +282,8 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
             self.connected = False
             return {"alive": False, "message": f"Ping failed: {error}"}
         # A killed EPLAN answers Ping with a plain False, not an error.
-        if not alive and self.pid and self.host in self.LOCAL_HOSTS and pid_alive(self.pid, PID_SETTLE_S) is False:
+        is_local_target = self.host in self.LOCAL_HOSTS or rds_enabled()
+        if not alive and self.pid and is_local_target and pid_alive(self.pid, PID_SETTLE_S) is False:
             self.connected = False
             return {"alive": False, "process_alive": False,
                     "message": f"EPLAN (pid {self.pid}) is no longer running",
@@ -337,7 +343,7 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
             "target_version": self.target_version,
             "server_version": self.server_version if self.connected else None,
             "host": self.host if self.connected else None,
-            "is_local": (self.host in self.LOCAL_HOSTS) if self.connected else None,
+            "is_local": (self.host in self.LOCAL_HOSTS or rds_enabled()) if self.connected else None,
             "port": self.port if self.connected else None,
             "last_error": self.last_error
         }
