@@ -685,6 +685,27 @@ def strip_schema_boilerplate(app):
     return removed
 
 
+def http_transport_security(port):
+    """Build an explicit allowlist for the HTTP transport."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    def entries(name):
+        return [value.strip() for value in os.environ.get(name, "").split(",")
+                if value.strip()]
+
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys([
+            f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}",
+            *entries("MCP_ALLOWED_HOSTS"),
+        ])),
+        allowed_origins=list(dict.fromkeys([
+            f"http://localhost:{port}", f"http://127.0.0.1:{port}",
+            f"http://[::1]:{port}", *entries("MCP_ALLOWED_ORIGINS"),
+        ])),
+    )
+
+
 mcp, REGISTRY, _loaded_extensions = build_app(MODE)
 
 
@@ -733,6 +754,9 @@ if __name__ == "__main__":
             sys.exit(f"MCP_PORT must be an integer in 1..65535, got {raw_port!r}")
         mcp.settings.host = os.environ.get("MCP_HOST", "127.0.0.1")
         mcp.settings.port = port
+        # FastMCP was created before the HTTP bind address was configured.
+        # Keep DNS rebinding protection on; bind addresses are not Host headers.
+        mcp.settings.transport_security = http_transport_security(port)
         _log(f"Transport: streamable-http on {mcp.settings.host}:{mcp.settings.port}")
         mcp.run(transport="streamable-http")
     elif transport in _STDIO_TRANSPORTS:
