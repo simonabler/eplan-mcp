@@ -282,7 +282,8 @@ class EPLANConnectionManager(ClrBootstrapMixin, RunnerMixin, DialogMixin,
             self.connected = False
             return {"alive": False, "message": f"Ping failed: {error}"}
         # A killed EPLAN answers Ping with a plain False, not an error.
-        if not alive and self.pid and (self.host in self.LOCAL_HOSTS or rds_enabled()) and pid_alive(self.pid, PID_SETTLE_S) is False:
+        is_local_target = self.host in self.LOCAL_HOSTS or rds_enabled()
+        if not alive and self.pid and is_local_target and pid_alive(self.pid, PID_SETTLE_S) is False:
             self.connected = False
             return {"alive": False, "process_alive": False,
                     "message": f"EPLAN (pid {self.pid}) is no longer running",
