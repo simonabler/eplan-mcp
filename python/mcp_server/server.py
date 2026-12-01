@@ -685,7 +685,7 @@ def strip_schema_boilerplate(app):
     return removed
 
 
-def http_transport_security(port):
+def http_transport_security(port, scheme="http"):
     """Build an explicit allowlist for the HTTP transport."""
     from mcp.server.transport_security import TransportSecuritySettings
 
@@ -700,9 +700,32 @@ def http_transport_security(port):
             *entries("MCP_ALLOWED_HOSTS"),
         ])),
         allowed_origins=list(dict.fromkeys([
-            f"http://localhost:{port}", f"http://127.0.0.1:{port}",
-            f"http://[::1]:{port}", *entries("MCP_ALLOWED_ORIGINS"),
+            f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}",
+            f"{scheme}://[::1]:{port}", *entries("MCP_ALLOWED_ORIGINS"),
         ])),
+    )
+
+
+def run_https(app):
+    """Serve the same Streamable HTTP ASGI app using native TLS."""
+    import ssl
+    import uvicorn
+
+    cert = os.environ.get("MCP_TLS_CERTFILE", "").strip()
+    key = os.environ.get("MCP_TLS_KEYFILE", "").strip()
+    if not cert or not key:
+        raise ValueError("HTTPS requires MCP_TLS_CERTFILE and MCP_TLS_KEYFILE")
+
+    # Validate both files and their matching key before opening a listener.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=cert, keyfile=key)
+    uvicorn.run(
+        app.streamable_http_app(),
+        host=app.settings.host,
+        port=app.settings.port,
+        log_level=app.settings.log_level.lower(),
+        ssl_certfile=cert,
+        ssl_keyfile=key,
     )
 
 
@@ -744,7 +767,7 @@ if __name__ == "__main__":
     _STDIO_TRANSPORTS = {"stdio", ""}
     transport = os.environ.get("MCP_TRANSPORT", "stdio").strip().lower()
 
-    if transport in _HTTP_TRANSPORTS:
+    if transport in _HTTP_TRANSPORTS or transport == "https":
         raw_port = os.environ.get("MCP_PORT", "8321")
         try:
             port = int(raw_port)
@@ -756,13 +779,20 @@ if __name__ == "__main__":
         mcp.settings.port = port
         # FastMCP was created before the HTTP bind address was configured.
         # Keep DNS rebinding protection on; bind addresses are not Host headers.
-        mcp.settings.transport_security = http_transport_security(port)
-        _log(f"Transport: streamable-http on {mcp.settings.host}:{mcp.settings.port}")
-        mcp.run(transport="streamable-http")
+        scheme = "https" if transport == "https" else "http"
+        mcp.settings.transport_security = http_transport_security(port, scheme)
+        _log(f"Transport: streamable-http ({scheme}) on {mcp.settings.host}:{mcp.settings.port}")
+        if scheme == "https":
+            try:
+                run_https(mcp)
+            except (ValueError, OSError) as exc:
+                sys.exit(f"HTTPS configuration failed: {exc}")
+        else:
+            mcp.run(transport="streamable-http")
     elif transport in _STDIO_TRANSPORTS:
         mcp.run()
     else:
         sys.exit(
             f"Unknown MCP_TRANSPORT {transport!r}. "
-            f"Use 'stdio' (default) or 'http'/'streamable-http'."
+            f"Use 'stdio' (default), 'http'/'streamable-http', or 'https'."
         )
