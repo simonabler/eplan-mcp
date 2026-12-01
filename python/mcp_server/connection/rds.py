@@ -1,6 +1,36 @@
 """Opt-in RDS listener selection; not an authentication boundary."""
 import ctypes
+import ipaddress
 import os
+import socket
+
+
+RDS_HOST_ENV = "EPLAN_MCP_RDS_HOST"
+DEFAULT_RDS_HOST = "127.0.0.1"
+
+
+def rds_connect_host():
+    """Configured local IPv4 address used to reach EPLAN's RDS listener."""
+    raw = os.environ.get(RDS_HOST_ENV, DEFAULT_RDS_HOST).strip() or DEFAULT_RDS_HOST
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{RDS_HOST_ENV} must be an IPv4 address assigned to this server"
+        ) from exc
+    if address.version != 4:
+        raise RuntimeError(f"{RDS_HOST_ENV} must be an IPv4 address")
+
+    # A bind to the address with an ephemeral port verifies that Windows
+    # actually has this IPv4 address configured on a local interface.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((str(address), 0))
+    except OSError as exc:
+        raise RuntimeError(
+            f"{RDS_HOST_ENV} address {address} is not assigned to this server"
+        ) from exc
+    return str(address)
 
 
 def rds_enabled():
@@ -17,16 +47,19 @@ def process_session_id(pid):
 
 
 def session_ports():
-    """Only unambiguous IPv4 loopback/wildcard EPLAN listeners in our session."""
+    """Unambiguous EPLAN listeners matching our configured local IPv4 in this session."""
     from process_control import process_ids, tcp_listeners
 
+    connect_host = rds_connect_host()
     current = process_session_id(os.getpid())
     if current == 0:
         raise RuntimeError("RDS mode requires an interactive Windows session")
     pids = set(process_ids("EPLAN.exe"))
     listeners = {}
     for address, port, pid in tcp_listeners():
-        if address not in ("127.0.0.1", "0.0.0.0"):
+        # EPLAN may bind to one local NIC address rather than loopback. Accept
+        # only that explicitly configured address, or a wildcard listener.
+        if address not in (connect_host, "0.0.0.0"):
             continue
         listeners.setdefault(str(port), set()).add(pid)
     result = {}
