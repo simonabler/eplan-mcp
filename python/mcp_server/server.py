@@ -685,6 +685,63 @@ def strip_schema_boilerplate(app):
     return removed
 
 
+def http_transport_security(port, scheme="http"):
+    """Build an explicit allowlist for the HTTP transport."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    def entries(name):
+        return [value.strip() for value in os.environ.get(name, "").split(",")
+                if value.strip()]
+
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys([
+            f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}",
+            *entries("MCP_ALLOWED_HOSTS"),
+        ])),
+        allowed_origins=list(dict.fromkeys([
+            f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}",
+            f"{scheme}://[::1]:{port}", *entries("MCP_ALLOWED_ORIGINS"),
+        ])),
+    )
+
+
+def run_http(app, scheme):
+    """Serve Streamable HTTP with optional TLS and per-process bearer auth."""
+    import ssl
+    import uvicorn
+
+    from http_auth import BearerTokenMiddleware
+
+    token = os.environ.get("MCP_AUTH_TOKEN")
+    loopback = app.settings.host in ("127.0.0.1", "::1", "localhost")
+    if token is None and not loopback:
+        raise ValueError("Network listeners require MCP_AUTH_TOKEN")
+    if token is not None and scheme != "https" and not loopback:
+        raise ValueError("Bearer authentication on network listeners requires HTTPS")
+
+    tls = {}
+    if scheme == "https":
+        cert = os.environ.get("MCP_TLS_CERTFILE", "").strip()
+        key = os.environ.get("MCP_TLS_KEYFILE", "").strip()
+        if not cert or not key:
+            raise ValueError("HTTPS requires MCP_TLS_CERTFILE and MCP_TLS_KEYFILE")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certfile=cert, keyfile=key)
+        tls = {"ssl_certfile": cert, "ssl_keyfile": key}
+
+    asgi = app.streamable_http_app()
+    if token is not None:
+        asgi = BearerTokenMiddleware(asgi, token)
+    uvicorn.run(
+        asgi,
+        host=app.settings.host,
+        port=app.settings.port,
+        log_level=app.settings.log_level.lower(),
+        **tls,
+    )
+
+
 mcp, REGISTRY, _loaded_extensions = build_app(MODE)
 
 
@@ -717,13 +774,12 @@ if __name__ == "__main__":
 
     # Transport selection: stdio (default) or streamable-http for running the
     # server on the EPLAN machine and connecting from another machine
-    # (e.g. through an SSH tunnel). The server has no authentication of its
-    # own - only bind beyond localhost on a trusted network.
+    # (e.g. through an SSH tunnel). Network listeners require TLS and a token.
     _HTTP_TRANSPORTS = {"http", "streamable-http", "streamable_http"}
     _STDIO_TRANSPORTS = {"stdio", ""}
     transport = os.environ.get("MCP_TRANSPORT", "stdio").strip().lower()
 
-    if transport in _HTTP_TRANSPORTS:
+    if transport in _HTTP_TRANSPORTS or transport == "https":
         raw_port = os.environ.get("MCP_PORT", "8321")
         try:
             port = int(raw_port)
@@ -733,12 +789,19 @@ if __name__ == "__main__":
             sys.exit(f"MCP_PORT must be an integer in 1..65535, got {raw_port!r}")
         mcp.settings.host = os.environ.get("MCP_HOST", "127.0.0.1")
         mcp.settings.port = port
-        _log(f"Transport: streamable-http on {mcp.settings.host}:{mcp.settings.port}")
-        mcp.run(transport="streamable-http")
+        # FastMCP was created before the HTTP bind address was configured.
+        # Keep DNS rebinding protection on; bind addresses are not Host headers.
+        scheme = "https" if transport == "https" else "http"
+        mcp.settings.transport_security = http_transport_security(port, scheme)
+        _log(f"Transport: streamable-http ({scheme}) on {mcp.settings.host}:{mcp.settings.port}")
+        try:
+            run_http(mcp, scheme)
+        except (ValueError, OSError) as exc:
+            sys.exit(f"HTTP transport configuration failed: {exc}")
     elif transport in _STDIO_TRANSPORTS:
         mcp.run()
     else:
         sys.exit(
             f"Unknown MCP_TRANSPORT {transport!r}. "
-            f"Use 'stdio' (default) or 'http'/'streamable-http'."
+            f"Use 'stdio' (default), 'http'/'streamable-http', or 'https'."
         )

@@ -139,8 +139,24 @@ $env:MCP_PORT      = "8321"      # default
 python YOUR_PATH\python\mcp_server\server.py
 ```
 
-**On your machine**, tunnel the port (the server has no authentication — do
-not expose it beyond localhost/a trusted network) and register it:
+For direct access from a trusted network, use the HTTPS configuration below
+and set explicit Host and Origin allowlists:
+
+```powershell
+$env:MCP_HOST = "0.0.0.0"
+$env:MCP_ALLOWED_HOSTS = "192.168.10.50:8321,eplan-server:8321"
+$env:MCP_ALLOWED_ORIGINS = "https://192.168.10.50:8321,https://eplan-server:8321"
+```
+
+Use the actual address and port in the client URL. Entries are comma-separated;
+localhost and loopback on the configured port remain allowed. Origins are only
+needed for clients sending an Origin header. DNS rebinding protection remains
+enabled. The allowlist is not authentication; network listeners also require TLS
+and a bearer token. Restrict firewall access. An HTTP 421 / Invalid Host header means the Host
+header is not in the allowlist.
+
+**On your machine**, for the default loopback HTTP configuration, tunnel the
+port and register it:
 
 ```bash
 ssh -L 8321:localhost:8321 user@eplan-host   # keep open
@@ -153,6 +169,84 @@ of view EPLAN *is* local.
 
 ---
 
+## Native HTTPS transport
+
+Use HTTPS directly on the MCP server without a reverse proxy:
+
+```powershell
+$env:MCP_TRANSPORT = "https"
+$env:MCP_HOST = "0.0.0.0"
+$env:MCP_PORT = "8321"
+$env:MCP_ALLOWED_HOSTS = "eplan-server.example.internal:8321"
+$env:MCP_ALLOWED_ORIGINS = "https://eplan-server.example.internal:8321"
+$env:MCP_TLS_CERTFILE = "C:\Certificates\eplan-fullchain.pem"
+$env:MCP_TLS_KEYFILE = "C:\Certificates\eplan-key.pem"
+$env:MCP_AUTH_TOKEN = "<unique-secret-for-this-session>"
+python server.py
+```
+
+The certificate must match the DNS name in the URL (SAN), include any required
+intermediate certificates, and be trusted by the client. Use a PEM certificate
+chain and an unencrypted PEM private key protected by Windows filesystem ACLs.
+Missing or invalid TLS files cause startup to fail, not fall back to HTTP.
+HTTPS uses the same Streamable HTTP endpoint and tool registry; HTTP and stdio
+remain available on loopback. Non-loopback listeners require HTTPS and a
+non-empty MCP_AUTH_TOKEN.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http eplan https://eplan-server.example.internal:8321/mcp --header "Authorization: Bearer <token>"
+```
+
+For Claude Desktop with mcp-remote, use the HTTPS URL and omit --allow-http.
+For a private CA, set NODE_EXTRA_CA_CERTS to the trusted CA PEM file in the
+bridge environment. Do not disable certificate verification.
+
+## Static bearer authentication
+
+Set MCP_AUTH_TOKEN in the server process environment to a unique, random
+secret per user/session (generate with Python: python -c "import secrets;
+print(secrets.token_urlsafe(32))"). Never commit tokens or share them with
+other users. When configured, every HTTP request (POST, GET, DELETE, including
+initialization and streaming/reconnection) requires the same header:
+
+```text
+Authorization: Bearer <token>
+```
+
+Missing, invalid or duplicate authorization headers return HTTP 401 before
+MCP dispatch. The token is compared using hmac.compare_digest. Empty or
+malformed configured tokens fail startup. Non-loopback listeners require
+both HTTPS and a token; loopback HTTP can still be used with an SSH tunnel
+and can optionally require a token. stdio is unchanged.
+
+Claude Desktop with mcp-remote (set EPLAN_CLIENT_TOKEN in its process
+environment before launching Claude, or use a securely stored local config):
+
+```json
+{
+  "mcpServers": {
+    "eplan": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote@latest",
+        "https://eplan-server.example.internal:8321/mcp",
+        "--transport", "http-only",
+        "--header", "Authorization: Bearer ${EPLAN_CLIENT_TOKEN}"
+      ]
+    }
+  }
+}
+```
+
+The token authenticates access to one MCP process, not a Windows identity.
+Use a different token for each RDS instance, protect its environment and
+certificate private key with Windows permissions, and restart the server
+to rotate the token. All callers possessing the token have the same tool
+access. This is not OAuth, a role system, or complete RDS isolation. Do not
+put credentials in URLs or enable client debugging with production secrets.
+
 ## Windows Remote Desktop Services (RDS) — experimental
 
 Run one MCP process as each interactive EPLAN user, in the same Windows
@@ -162,6 +256,7 @@ session as EPLAN. Enable session-aware connection selection:
 $env:EPLAN_MCP_RDS = "1"
 $env:MCP_TRANSPORT = "http"
 $env:MCP_HOST = "127.0.0.1"
+$env:MCP_AUTH_TOKEN = "<unique-secret-for-this-session>"
 $env:MCP_PORT = "$(18000 + (Get-Process -Id $PID).SessionId)"
 $env:EPLAN_MCP_LOG_DIR = "$env:LOCALAPPDATA\EplanMCP\logs"
 python server.py
@@ -176,9 +271,10 @@ Remote EPLAN hosts are rejected in this mode.
 
 This is not a security sandbox: other tools, including process lifecycle,
 filesystem, script execution and UI tools, have not been audited for RDS
-isolation. TCP localhost is shared by sessions and the MCP HTTP server has
-no authentication. Do not expose per-user endpoints to other users; use
-authenticated access and validate routing and authorization separately.
+isolation. TCP localhost is shared by sessions: always set a unique
+MCP_AUTH_TOKEN for each RDS instance, even on loopback. For direct network
+access use HTTPS as described above. Validate routing and authorization
+separately.
 Do not use this mode for mutually untrusted users. Test with two actual
 RDS sessions before production deployment.
 
