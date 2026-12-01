@@ -169,6 +169,40 @@ of view EPLAN *is* local.
 
 ---
 
+## Native HTTPS transport
+
+Use HTTPS directly on the MCP server without a reverse proxy:
+
+```powershell
+$env:MCP_TRANSPORT = "https"
+$env:MCP_HOST = "0.0.0.0"
+$env:MCP_PORT = "8321"
+$env:MCP_ALLOWED_HOSTS = "eplan-server.example.internal:8321"
+$env:MCP_ALLOWED_ORIGINS = "https://eplan-server.example.internal:8321"
+$env:MCP_TLS_CERTFILE = "C:\Certificates\eplan-fullchain.pem"
+$env:MCP_TLS_KEYFILE = "C:\Certificates\eplan-key.pem"
+python server.py
+```
+
+The certificate must match the DNS name in the URL (SAN), include any required
+intermediate certificates, and be trusted by the client. Use a PEM certificate
+chain and an unencrypted PEM private key protected by Windows filesystem ACLs.
+Missing or invalid TLS files cause startup to fail, not fall back to HTTP.
+HTTPS uses the same Streamable HTTP endpoint and tool registry; HTTP and stdio
+remain available. Native TLS encrypts traffic but does not authenticate MCP
+users. Restrict access to trusted clients and use an authenticated gateway
+where user authentication is needed.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http eplan https://eplan-server.example.internal:8321/mcp
+```
+
+For Claude Desktop with mcp-remote, use the HTTPS URL and omit --allow-http.
+For a private CA, set NODE_EXTRA_CA_CERTS to the trusted CA PEM file in the
+bridge environment. Do not disable certificate verification.
+
 ## Schema slimming (always on)
 
 Every tool definition is trimmed before it reaches the client. Pydantic
