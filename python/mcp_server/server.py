@@ -706,26 +706,39 @@ def http_transport_security(port, scheme="http"):
     )
 
 
-def run_https(app):
-    """Serve the same Streamable HTTP ASGI app using native TLS."""
+def run_http(app, scheme):
+    """Serve Streamable HTTP with optional TLS and per-process bearer auth."""
     import ssl
     import uvicorn
 
-    cert = os.environ.get("MCP_TLS_CERTFILE", "").strip()
-    key = os.environ.get("MCP_TLS_KEYFILE", "").strip()
-    if not cert or not key:
-        raise ValueError("HTTPS requires MCP_TLS_CERTFILE and MCP_TLS_KEYFILE")
+    from http_auth import BearerTokenMiddleware
 
-    # Validate both files and their matching key before opening a listener.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(certfile=cert, keyfile=key)
+    token = os.environ.get("MCP_AUTH_TOKEN")
+    loopback = app.settings.host in ("127.0.0.1", "::1", "localhost")
+    if token is None and not loopback:
+        raise ValueError("Network listeners require MCP_AUTH_TOKEN")
+    if token is not None and scheme != "https" and not loopback:
+        raise ValueError("Bearer authentication on network listeners requires HTTPS")
+
+    tls = {}
+    if scheme == "https":
+        cert = os.environ.get("MCP_TLS_CERTFILE", "").strip()
+        key = os.environ.get("MCP_TLS_KEYFILE", "").strip()
+        if not cert or not key:
+            raise ValueError("HTTPS requires MCP_TLS_CERTFILE and MCP_TLS_KEYFILE")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certfile=cert, keyfile=key)
+        tls = {"ssl_certfile": cert, "ssl_keyfile": key}
+
+    asgi = app.streamable_http_app()
+    if token is not None:
+        asgi = BearerTokenMiddleware(asgi, token)
     uvicorn.run(
-        app.streamable_http_app(),
+        asgi,
         host=app.settings.host,
         port=app.settings.port,
         log_level=app.settings.log_level.lower(),
-        ssl_certfile=cert,
-        ssl_keyfile=key,
+        **tls,
     )
 
 
@@ -761,8 +774,7 @@ if __name__ == "__main__":
 
     # Transport selection: stdio (default) or streamable-http for running the
     # server on the EPLAN machine and connecting from another machine
-    # (e.g. through an SSH tunnel). The server has no authentication of its
-    # own - only bind beyond localhost on a trusted network.
+    # (e.g. through an SSH tunnel). Network listeners require TLS and a token.
     _HTTP_TRANSPORTS = {"http", "streamable-http", "streamable_http"}
     _STDIO_TRANSPORTS = {"stdio", ""}
     transport = os.environ.get("MCP_TRANSPORT", "stdio").strip().lower()
@@ -782,13 +794,10 @@ if __name__ == "__main__":
         scheme = "https" if transport == "https" else "http"
         mcp.settings.transport_security = http_transport_security(port, scheme)
         _log(f"Transport: streamable-http ({scheme}) on {mcp.settings.host}:{mcp.settings.port}")
-        if scheme == "https":
-            try:
-                run_https(mcp)
-            except (ValueError, OSError) as exc:
-                sys.exit(f"HTTPS configuration failed: {exc}")
-        else:
-            mcp.run(transport="streamable-http")
+        try:
+            run_http(mcp, scheme)
+        except (ValueError, OSError) as exc:
+            sys.exit(f"HTTP transport configuration failed: {exc}")
     elif transport in _STDIO_TRANSPORTS:
         mcp.run()
     else:
