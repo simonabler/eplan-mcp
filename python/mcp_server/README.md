@@ -254,6 +254,7 @@ session as EPLAN. Enable session-aware connection selection:
 
 ```powershell
 $env:EPLAN_MCP_RDS = "1"
+$env:EPLAN_MCP_RDS_HOST = "127.0.0.1" # default; set EPLAN's local NIC IPv4 if needed
 $env:MCP_TRANSPORT = "http"
 $env:MCP_HOST = "127.0.0.1"
 $env:MCP_AUTH_TOKEN = "<unique-secret-for-this-session>"
@@ -268,6 +269,16 @@ server discovery and validates explicit and automatic EPLAN ports against
 IPv4 listeners owned by EPLAN processes in the current Windows session.
 Unknown or ambiguous ownership is rejected; there is no default-port fallback.
 Remote EPLAN hosts are rejected in this mode.
+
+`EPLAN_MCP_RDS_HOST` selects the local IPv4 address used by the Remote Client.
+It defaults to `127.0.0.1`. If EPLAN listens on a specific NIC address instead,
+set this to that address (for example, `10.64.0.118`). The address must be
+assigned to the MCP server's machine, and EPLAN must have a listener on that
+address or on `0.0.0.0` owned by a process in the current Windows session.
+Restart the MCP server after changing the variable. This selects the client's
+target address; it does not change EPLAN's bind address. Since EPLAN remoting
+has no built-in authentication, restrict NIC-bound EPLAN ports with Windows
+Firewall rules.
 
 This is not a security sandbox: other tools, including process lifecycle,
 filesystem, script execution and UI tools, have not been audited for RDS
