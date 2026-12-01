@@ -139,6 +139,22 @@ $env:MCP_PORT      = "8321"      # default
 python YOUR_PATH\python\mcp_server\server.py
 ```
 
+For direct access from a trusted network, set explicit HTTP Host and Origin
+allowlists before starting the server:
+
+```powershell
+$env:MCP_HOST = "0.0.0.0"
+$env:MCP_ALLOWED_HOSTS = "192.168.10.50:8321,eplan-server:8321"
+$env:MCP_ALLOWED_ORIGINS = "http://192.168.10.50:8321,http://eplan-server:8321"
+```
+
+Use the actual address and port in the client URL. Entries are comma-separated;
+localhost and loopback on the configured port remain allowed. Origins are only
+needed for clients sending an Origin header. DNS rebinding protection remains
+enabled. This is not authentication: use an authenticated proxy or tunnel and
+restrict firewall access. An HTTP 421 / Invalid Host header means the Host
+header is not in the allowlist.
+
 **On your machine**, tunnel the port (the server has no authentication — do
 not expose it beyond localhost/a trusted network) and register it:
 
